@@ -369,7 +369,10 @@
 <!-- ══════════════════════════════════════ VEHICLES PAGE -->
 <div class="page" id="page-vehicles">
   <p style="color:var(--muted);font-size:13px;margin-bottom:16px;">Vehicle tax renewal dates, MOT schedules and expense log.</p>
-  <div style="font-size:13px;font-weight:700;color:var(--teal);margin-bottom:10px;text-transform:uppercase;letter-spacing:.05em;">Fleet Overview</div>
+  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+    <div style="font-size:13px;font-weight:700;color:var(--teal);text-transform:uppercase;letter-spacing:.05em;">Fleet Overview</div>
+    <button class="btn btn-primary btn-sm" onclick="openVehicleModal()">+ Add Vehicle</button>
+  </div>
   <div class="vehicle-grid" id="vehicle-grid"></div>
   <div style="display:flex;align-items:center;justify-content:space-between;margin:20px 0 10px;">
     <div style="font-size:13px;font-weight:700;color:var(--amber);text-transform:uppercase;letter-spacing:.05em;">Expense Log 2026</div>
@@ -426,6 +429,20 @@
       <div class="fg full"><label>Cost</label><input class="fi" id="e-cost" placeholder="e.g. £45.00" /></div>
     </div>
     <div class="modal-footer"><button class="btn btn-ghost" onclick="closeExpenseModal()">Cancel</button><button class="btn btn-primary" onclick="saveExpense()">Save Expense</button></div>
+  </div>
+</div>
+<!-- VEHICLE MODAL (add / edit) -->
+<div class="modal-overlay" id="vehicle-modal-overlay">
+  <div class="modal">
+    <div class="modal-header"><div class="modal-title" id="vehicle-modal-title">Add Vehicle</div><button class="modal-close" onclick="closeVehicleModal()">✕</button></div>
+    <div class="form-grid">
+      <div class="fg"><label>Registration *</label><input class="fi" id="v-reg" placeholder="e.g. HK24 EYO" /></div>
+      <div class="fg"><label>Driver</label><input class="fi" id="v-driver" placeholder="Driver name" /></div>
+      <div class="fg"><label>Tax Due</label><input class="fi" id="v-tax" placeholder="e.g. 1 Jun 2027 or n/a" /></div>
+      <div class="fg"><label>MOT Due</label><input class="fi" id="v-mot" placeholder="e.g. Jun 2027" /></div>
+      <div class="fg full"><label>Registered</label><input class="fi" id="v-registered" placeholder="e.g. Jun 2024" /></div>
+    </div>
+    <div class="modal-footer"><button class="btn btn-ghost" onclick="closeVehicleModal()">Cancel</button><button class="btn btn-primary" id="vehicle-save-btn" onclick="saveVehicle()">Save Vehicle</button></div>
   </div>
 </div>
 <div class="toast" id="toast"></div>
@@ -972,13 +989,18 @@ async function saveDeliverableNote(id){
 
 // ═══ RENDER VEHICLES ═══
 function renderVehicles(){
-  const now=new Date();
-  document.getElementById('vehicle-grid').innerHTML=DATA.vehicles.map(v=>{
-    const taxOk=v.tax==='n/a';
+  document.getElementById('vehicle-grid').innerHTML=DATA.vehicles.map((v,i)=>{
     let badge,bcls;
-    if(v.tax==='n/a'){badge='N/A';bcls='vtax-na';}
+    if(!v.tax){badge='Tax: —';bcls='vtax-na';}
+    else if(v.tax==='n/a'){badge='N/A';bcls='vtax-na';}
     else{badge=`Tax: ${v.tax}`;bcls='vtax-ok';}
-    return `<div class="vehicle-card"><div class="vreg">${esc(v.reg)}</div><div class="vdriver">${esc(v.driver)}</div><div class="vinfo">${v.mot?`MOT: ${esc(v.mot)}`:'MOT: —'}</div><div class="vinfo">Reg: ${esc(v.registered)||'—'}</div><span class="vtax-badge ${bcls}">${badge}</span></div>`;
+    return `<div class="vehicle-card">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;"><div class="vreg">${esc(v.reg)}</div><button class="btn btn-ghost btn-sm" onclick="openVehicleModal(${i})">✏️ Edit</button></div>
+      <div class="vdriver">${esc(v.driver)||'—'}</div>
+      <div class="vinfo">${v.mot?`MOT: ${esc(v.mot)}`:'MOT: —'}</div>
+      <div class="vinfo">Reg: ${esc(v.registered)||'—'}</div>
+      <span class="vtax-badge ${bcls}">${badge}</span>
+    </div>`;
   }).join('');
   document.getElementById('tb-vehicles').innerHTML=DATA.vehicleExpenses.map(e=>`<tr>
     <td style="font-family:monospace;font-weight:700;color:var(--teal)">${esc(e.reg)}</td>
@@ -1017,6 +1039,66 @@ async function saveExpense(){
   } catch(e) {
     console.warn('Sync error:', e.message);
     showToast('⚠️ Add failed — check connection');
+  }
+}
+
+// ═══ VEHICLE ADD / EDIT MODAL ═══
+let editingVehicleReg = null; // null = adding a new vehicle, otherwise the original reg being edited
+function openVehicleModal(index){
+  const v = (index!=null) ? DATA.vehicles[index] : null;
+  editingVehicleReg = v ? v.reg : null;
+  document.getElementById('vehicle-modal-title').textContent = v ? `Edit Vehicle — ${v.reg}` : 'Add Vehicle';
+  document.getElementById('v-reg').value = v ? v.reg : '';
+  document.getElementById('v-driver').value = v ? (v.driver||'') : '';
+  document.getElementById('v-tax').value = v ? (v.tax||'') : '';
+  document.getElementById('v-mot').value = v ? (v.mot||'') : '';
+  document.getElementById('v-registered').value = v ? (v.registered||'') : '';
+  document.getElementById('v-reg').style.borderColor='';
+  document.getElementById('vehicle-modal-overlay').classList.add('open');
+  setTimeout(()=>document.getElementById('v-reg').focus(),100);
+}
+function closeVehicleModal(){
+  document.getElementById('vehicle-modal-overlay').classList.remove('open');
+}
+async function saveVehicle(){
+  const regEl = document.getElementById('v-reg');
+  const reg = regEl.value.trim();
+  if(!reg){ regEl.style.borderColor='var(--red)'; return; }
+  regEl.style.borderColor='';
+  const isEdit = editingVehicleReg !== null;
+  const fields = {
+    reg,
+    driver: document.getElementById('v-driver').value.trim(),
+    tax: document.getElementById('v-tax').value.trim(),
+    mot: document.getElementById('v-mot').value.trim(),
+    registered: document.getElementById('v-registered').value.trim()
+  };
+  // Block duplicate registrations (ignoring the vehicle being edited)
+  const key = s => String(s).replace(/\s+/g,'').toUpperCase();
+  const clash = DATA.vehicles.find(v => key(v.reg)===key(reg) && v.reg!==editingVehicleReg);
+  if(clash){ showToast('⚠️ '+reg+' is already in the fleet'); regEl.style.borderColor='var(--red)'; return; }
+  closeVehicleModal();
+  showToast(isEdit ? 'Saving vehicle…' : 'Adding vehicle…');
+  try {
+    const res = isEdit
+      ? await apiPost('update_vehicle', 'vehicles', {...fields, origReg: editingVehicleReg})
+      : await apiPost('add_vehicle', 'vehicles', fields);
+    if(res.ok){
+      const item = res.item || fields;
+      if(isEdit){
+        const idx = DATA.vehicles.findIndex(v => v.reg === editingVehicleReg);
+        if(idx>=0) DATA.vehicles[idx] = item; else DATA.vehicles.push(item);
+      } else {
+        DATA.vehicles.push(item);
+      }
+      renderVehicles();
+      showToast(isEdit ? '✅ Vehicle updated' : '✅ Vehicle added');
+    } else {
+      showToast('⚠️ Save failed: '+(res.error||'unknown error'));
+    }
+  } catch(e) {
+    console.warn('Sync error:', e.message);
+    showToast('⚠️ Save failed — check connection');
   }
 }
 
