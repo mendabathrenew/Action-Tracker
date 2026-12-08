@@ -2,9 +2,10 @@
 # Weekly export of ServiceM8 job photos for COMPLETED DOMESTIC jobs.
 #
 # Naming:  Surname_DD-MM-YYYY_job            (before/after and extras added below)
-# Rule:    earliest uploaded photo  -> _before
-#          latest uploaded photo    -> _after
-#          all other photos         -> _extra01, _extra02, ...
+# Rule:    photo named "...before..." (else earliest upload)  -> _before
+#          photo named "...after..."  (else latest upload)    -> _after
+#          all other photos                                   -> _extra01, _extra02, ...
+#          Customer signatures are skipped.
 #
 # Run modes:
 #   -Mode Probe   Checks authentication, lists categories, finds one job with photos,
@@ -68,7 +69,13 @@ function Get-Surname([string]$fullName) {
 function Get-Photos([string]$jobUuid) {
     # Attachment fields: attachment_name, file_type (e.g. ".jpg"), timestamp, uuid
     @(Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)) |
-        Where-Object { $_.active -eq 1 -and $_.file_type -match '^\.(jpe?g|png|heic)$' } |
+        Where-Object {
+            $_.active -eq 1 -and
+            $_.file_type -match '^\.(jpe?g|png|heic)$' -and
+            $_.signature_data -ne $true -and            # customer signatures are not job photos
+            $_.attachment_source -notmatch 'SIGN' -and
+            $_.attachment_name -notmatch 'signature'
+        } |
         Sort-Object -Property timestamp
 }
 
@@ -136,12 +143,12 @@ if (-not $domesticUuid) { throw "Category '$CategoryDomestic' not found in Servi
 $report = New-Object System.Collections.Generic.List[object]
 $jobs = @(Invoke-SM8 -Path 'job.json')
 
-$domestic = $jobs | Where-Object {
-    $_.status -eq $StatusDone -and
-    $_.category_uuid -eq $domesticUuid -and
-    $_.completion_date -and
-    ([datetime]$_.completion_date).Date -ge $monday -and
-    ([datetime]$_.completion_date).Date -le $friday
+$domestic = foreach ($j in $jobs) {
+    if ($j.status -ne $StatusDone -or $j.category_uuid -ne $domesticUuid) { continue }
+    # Jobs without a completion date have "0000-00-00 00:00:00"
+    if (-not $j.completion_date -or $j.completion_date -like '0000*') { continue }
+    $d = [datetime]$j.completion_date
+    if ($d.Date -ge $monday -and $d.Date -le $friday) { $j }
 }
 
 foreach ($job in $domestic) {
@@ -150,13 +157,27 @@ foreach ($job in $domestic) {
     $jobTag  = Get-SafeName ($job.job_description -split "`n" | Select-Object -First 1)
     $dateTag = ([datetime]$job.completion_date).ToString('dd-MM-yyyy')
 
-    $photos = Get-Photos $job.uuid
+    $photos = @(Get-Photos $job.uuid)
 
-    $saved = 0; $failed = 0; $reason = ''
-    for ($i = 0; $i -lt $photos.Count; $i++) {
-        if ($i -eq 0)                     { $tag = '_before' }
-        elseif ($i -eq $photos.Count - 1) { $tag = '_after' }
-        else                              { $tag = '_extra{0:D2}' -f $i }
+    # Before/after: use the words "before"/"after" in the photo name when present,
+    # otherwise earliest upload = before, latest upload = after.
+    $n = $photos.Count
+    $beforeIdx = -1; $afterIdx = -1
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($beforeIdx -lt 0 -and $photos[$i].attachment_name -match 'before') { $beforeIdx = $i }
+    }
+    for ($i = $n - 1; $i -ge 0; $i--) {
+        if ($afterIdx -lt 0 -and $photos[$i].attachment_name -match 'after') { $afterIdx = $i }
+    }
+    if ($n -gt 0 -and $beforeIdx -lt 0) { $beforeIdx = 0 }
+    if ($afterIdx -lt 0 -or $afterIdx -eq $beforeIdx) { $afterIdx = $n - 1 }
+    if ($afterIdx -eq $beforeIdx) { $afterIdx = -1 }   # only one photo
+
+    $saved = 0; $failed = 0; $reason = ''; $extraN = 0
+    for ($i = 0; $i -lt $n; $i++) {
+        if ($i -eq $beforeIdx)     { $tag = '_before' }
+        elseif ($i -eq $afterIdx)  { $tag = '_after' }
+        else                       { $extraN++; $tag = '_extra{0:D2}' -f $extraN }
 
         $ext  = $photos[$i].file_type
         $base = "{0}_{1}_{2}{3}" -f $surname, $dateTag, $jobTag, $tag
