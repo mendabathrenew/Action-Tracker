@@ -86,19 +86,19 @@ if ($Mode -eq 'Probe') {
         Write-Host ("  category.json failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
 
-    Write-Host 'PROBE: looking for a domestic job with photos (10 most recent domestic jobs)...' -ForegroundColor Cyan
+    Write-Host 'PROBE: looking for a domestic job with photos (50 most recent domestic jobs)...' -ForegroundColor Cyan
     $allJobs = @(Invoke-SM8 -Path 'job.json')
     $domesticJobs = foreach ($j in $allJobs) {
         if ($j.category_uuid -eq '7339fca9-c1c1-4e05-9868-2298372121db') { $j }
     }
-    $jobs = @($domesticJobs | Sort-Object -Property edit_date -Descending | Select-Object -First 10)
+    $jobs = @($domesticJobs | Sort-Object -Property edit_date -Descending | Select-Object -First 50)
     $found = $null
     foreach ($j in $jobs) {
         $p = Get-Photos $j.uuid
         if ($p.Count -gt 0) { $found = $j; $photos = $p; break }
     }
     if (-not $found) {
-        Write-Host 'No photos found on the 10 most recent domestic jobs. Send this output and I will widen the search.' -ForegroundColor Yellow
+        Write-Host 'No photos found on the 50 most recent domestic jobs. Send this output and I will widen the search.' -ForegroundColor Yellow
         return
     }
     Write-Host ("Job {0}: {1} photos. Attachment fields:" -f $found.generated_job_id, $photos.Count) -ForegroundColor Cyan
