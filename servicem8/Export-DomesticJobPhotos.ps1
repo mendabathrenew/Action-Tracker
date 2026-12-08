@@ -7,9 +7,9 @@
 #          all other photos         -> _extra01, _extra02, ...
 #
 # Run modes:
-#   -Mode Probe   Lists the fields the script reads from one job and tests one
-#                 photo download. Saves nothing to the photo bank. Run this first.
-#   -Mode Run     Exports the week's completed domestic jobs and writes a report.
+#   -Mode Probe   Checks authentication, lists categories, finds one job with photos,
+#                 and tests one photo download. Saves nothing to the photo bank.
+#   -Mode Run     Exports the week's completed domestic jobs and writes a CSV report.
 #
 # Requirements: Windows PowerShell 5.1 or PowerShell 7, the OneDrive folder synced on this PC,
 # and the ServiceM8 API key stored in the environment variable SERVICEM8_API_KEY.
@@ -25,24 +25,22 @@ param(
     [datetime]$WeekOf = (Get-Date)
 )
 
-# ---------------- Settings to confirm against your ServiceM8 data ----------------
-$ApiBase        = 'https://api.servicem8.com/api_1.0'
-$StatusDone     = 'Completed'      # job status value
-$CategoryDomestic = 'Domestic'     # job category value
-$MaxNameLength  = 120              # full filename length limit before shortening
-# -----------------------------------------------------------------------------------
+# ---------------- Settings ----------------
+$ApiBase          = 'https://api.servicem8.com/api_1.0'
+$AuthScheme       = 'ApiKey'        # confirmed working by probe
+$StatusDone       = 'Completed'     # job status value (confirm in probe output)
+$CategoryDomestic = 'Domestic'      # category name as shown in ServiceM8
+$MaxNameLength    = 120
+# ------------------------------------------
 
 $ApiKey = [Environment]::GetEnvironmentVariable('SERVICEM8_API_KEY', 'User')
 if (-not $ApiKey) { $ApiKey = $env:SERVICEM8_API_KEY }
 if (-not $ApiKey) { throw 'SERVICEM8_API_KEY is not set. See the setup notes.' }
 
-# Auth scheme is unverified. Probe mode tries each scheme below and prints which one works.
-# Set $AuthScheme to the working name once known (Run mode uses it).
-$AuthScheme = 'Basic'
 $AuthSchemes = @{
-    'Basic'   = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($ApiKey):")); Accept = 'application/json' }
-    'Bearer'  = @{ Authorization = "Bearer $ApiKey"; Accept = 'application/json' }
-    'ApiKey'  = @{ 'X-API-Key' = $ApiKey; Accept = 'application/json' }
+    'Basic'  = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($ApiKey):")); Accept = 'application/json' }
+    'Bearer' = @{ Authorization = "Bearer $ApiKey"; Accept = 'application/json' }
+    'ApiKey' = @{ 'X-API-Key' = $ApiKey; Accept = 'application/json' }
 }
 $Headers = $AuthSchemes[$AuthScheme]
 
@@ -63,50 +61,58 @@ function Get-Surname([string]$fullName) {
     return $parts[-1]
 }
 
+function Get-Photos([string]$jobUuid) {
+    @(Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)) |
+        Where-Object { $_.file_name -match '\.(jpe?g|png|heic)$' } |
+        Sort-Object { [datetime]$_.timestamp }
+}
+
 # Monday and Friday of the week containing $WeekOf
 $monday = $WeekOf.Date.AddDays(-(([int]$WeekOf.DayOfWeek + 6) % 7))
 $friday = $monday.AddDays(4)
 
 if ($Mode -eq 'Probe') {
-    Write-Host 'PROBE: testing authentication schemes...' -ForegroundColor Cyan
-    $working = $null
-    foreach ($name in $AuthSchemes.Keys) {
-        $Headers = $AuthSchemes[$name]
-        try {
-            $null = Invoke-SM8 -Path 'job.json'
-            Write-Host ("  {0}: OK" -f $name) -ForegroundColor Green
-            if (-not $working) { $working = $name }
-        } catch {
-            $code = $_.Exception.Response.StatusCode.value__
-            Write-Host ("  {0}: failed ({1})" -f $name, $code) -ForegroundColor Yellow
-        }
+    Write-Host 'PROBE: authentication...' -ForegroundColor Cyan
+    $null = Invoke-SM8 -Path 'job.json'
+    Write-Host '  OK' -ForegroundColor Green
+
+    Write-Host 'PROBE: categories...' -ForegroundColor Cyan
+    try {
+        $cats = @(Invoke-SM8 -Path 'category.json')
+        $cats | ForEach-Object { '  {0}  {1}' -f $_.uuid, $_.name }
+    } catch {
+        Write-Host ("  category.json failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
-    if (-not $working) {
-        Write-Host 'No scheme worked. Send this output to support, or check the key type in ServiceM8.' -ForegroundColor Red
+
+    Write-Host 'PROBE: looking for a job with photos (first 200 jobs)...' -ForegroundColor Cyan
+    $jobs = @(Invoke-SM8 -Path 'job.json') | Select-Object -First 200
+    $found = $null
+    foreach ($j in $jobs) {
+        $p = Get-Photos $j.uuid
+        if ($p.Count -gt 0) { $found = $j; $photos = $p; break }
+    }
+    if (-not $found) {
+        Write-Host 'No job with photos in the first 200. Tell me and I will widen the search.' -ForegroundColor Yellow
         return
     }
-    $AuthScheme = $working
-    $Headers = $AuthSchemes[$working]
-    Write-Host ("Using '{0}'. Set `$AuthScheme = '{0}' at the top of the script." -f $working) -ForegroundColor Cyan
+    Write-Host ("Job {0}: {1} photos. Attachment fields:" -f $found.generated_job_id, $photos.Count) -ForegroundColor Cyan
+    $photos[0].PSObject.Properties | ForEach-Object { '  {0} = {1}' -f $_.Name, $_.Value }
 
-    Write-Host 'PROBE: reading jobs...' -ForegroundColor Cyan
-    $jobs = Invoke-SM8 -Path 'job.json'
-    Write-Host ("Jobs returned: {0}" -f @($jobs).Count)
-    if (@($jobs).Count -gt 0) {
-        $sample = @($jobs)[0]
-        Write-Host 'Fields on the first job (check the status, category and date names):' -ForegroundColor Cyan
-        $sample.PSObject.Properties | ForEach-Object { '{0} = {1}' -f $_.Name, $_.Value }
-        $att = Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $sample.uuid)
-        $img = @($att) | Where-Object { $_.file_name -match '\.(jpe?g|png|heic)$' } | Select-Object -First 1
-        if ($img) {
-            $test = Join-Path $env:TEMP ('probe_' + $img.file_name)
-            try {
-                Invoke-WebRequest -Uri "$ApiBase/Attachment/$($img.uuid).file" -Headers $Headers -OutFile $test
-                Write-Host "Photo download OK: $test" -ForegroundColor Green
-            } catch {
-                Write-Host ("Photo download FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
-            }
-        } else { Write-Host 'No image attachment found on the first job.' }
+    Write-Host 'PROBE: company lookup...' -ForegroundColor Cyan
+    try {
+        $c = Invoke-SM8 -Path ("company/{0}.json" -f $found.company_uuid)
+        '  company name: {0}' -f $c.name
+    } catch {
+        Write-Host ("  company lookup failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
+    }
+
+    Write-Host 'PROBE: photo download...' -ForegroundColor Cyan
+    $test = Join-Path $env:TEMP ('probe_' + $photos[0].file_name)
+    try {
+        Invoke-WebRequest -Uri "$ApiBase/Attachment/$($photos[0].uuid).file" -Headers $Headers -OutFile $test -UseBasicParsing
+        Write-Host "  Download OK: $test" -ForegroundColor Green
+    } catch {
+        Write-Host ("  Download FAILED: {0}" -f $_.Exception.Message) -ForegroundColor Red
     }
     Write-Host 'Probe finished. Nothing was saved to the photo bank.'
     return
@@ -115,12 +121,16 @@ if ($Mode -eq 'Probe') {
 # ---------------- Run mode ----------------
 if (-not (Test-Path $OutRoot)) { throw "Photo bank folder not found: $OutRoot (is OneDrive synced?)" }
 
+$domesticUuid = (@(Invoke-SM8 -Path 'category.json') | Where-Object { $_.name -eq $CategoryDomestic } | Select-Object -First 1).uuid
+if (-not $domesticUuid) { throw "Category '$CategoryDomestic' not found in ServiceM8." }
+
 $report = New-Object System.Collections.Generic.List[object]
 $jobs = @(Invoke-SM8 -Path 'job.json')
 
 $domestic = $jobs | Where-Object {
     $_.status -eq $StatusDone -and
-    $_.category -eq $CategoryDomestic -and
+    $_.category_uuid -eq $domesticUuid -and
+    $_.completion_date -and
     ([datetime]$_.completion_date).Date -ge $monday -and
     ([datetime]$_.completion_date).Date -le $friday
 }
@@ -128,16 +138,14 @@ $domestic = $jobs | Where-Object {
 foreach ($job in $domestic) {
     $company = Invoke-SM8 -Path ("company/{0}.json" -f $job.company_uuid)
     $surname = Get-SafeName (Get-Surname $company.name)
-    $jobTag  = Get-SafeName $job.job_description.Split("`n")[0]
+    $jobTag  = Get-SafeName ($job.job_description -split "`n" | Select-Object -First 1)
     $dateTag = ([datetime]$job.completion_date).ToString('dd-MM-yyyy')
 
-    $photos = @(Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $job.uuid)) |
-        Where-Object { $_.file_name -match '\.(jpe?g|png|heic)$' } |
-        Sort-Object { [datetime]$_.timestamp }
+    $photos = Get-Photos $job.uuid
 
-    $saved = 0; $failed = 0
+    $saved = 0; $failed = 0; $reason = ''
     for ($i = 0; $i -lt $photos.Count; $i++) {
-        if ($i -eq 0)                    { $tag = '_before' }
+        if ($i -eq 0)                     { $tag = '_before' }
         elseif ($i -eq $photos.Count - 1) { $tag = '_after' }
         else                              { $tag = '_extra{0:D2}' -f $i }
 
@@ -150,7 +158,7 @@ foreach ($job in $domestic) {
         if (Test-Path $dest) { continue }   # already saved on an earlier run
 
         try {
-            Invoke-WebRequest -Uri "$ApiBase/Attachment/$($photos[$i].uuid).file" -Headers $Headers -OutFile $dest
+            Invoke-WebRequest -Uri "$ApiBase/Attachment/$($photos[$i].uuid).file" -Headers $Headers -OutFile $dest -UseBasicParsing
             $saved++
         } catch {
             $failed++
@@ -165,7 +173,7 @@ foreach ($job in $domestic) {
         Photos    = $photos.Count
         Saved     = $saved
         Failed    = $failed
-        Note      = if ($failed) { $reason } else { '' }
+        Note      = $reason
     })
 }
 
