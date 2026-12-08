@@ -85,10 +85,11 @@ if ($Mode -eq 'Probe') {
     }
 
     Write-Host 'PROBE: looking for a domestic job with photos (10 most recent domestic jobs)...' -ForegroundColor Cyan
-    $jobs = @(Invoke-SM8 -Path 'job.json') |
-        Where-Object { $_.category_uuid -eq '7339fca9-c1c1-4e05-9868-2298372121db' } |
-        Sort-Object { [datetime]$_.edit_date } -Descending |
-        Select-Object -First 10
+    $allJobs = @(Invoke-SM8 -Path 'job.json')
+    $domesticJobs = foreach ($j in $allJobs) {
+        if ($j.category_uuid -eq '7339fca9-c1c1-4e05-9868-2298372121db') { $j }
+    }
+    $jobs = @($domesticJobs | Sort-Object -Property edit_date -Descending | Select-Object -First 10)
     $found = $null
     foreach ($j in $jobs) {
         $p = Get-Photos $j.uuid
