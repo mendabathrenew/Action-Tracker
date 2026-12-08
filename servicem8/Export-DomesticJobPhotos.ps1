@@ -48,7 +48,11 @@ function Invoke-SM8 {
     param([string]$Path, [string]$Filter)
     $uri = "$ApiBase/$Path"
     if ($Filter) { $uri += '?$filter=' + [uri]::EscapeDataString($Filter) }
-    Invoke-RestMethod -Uri $uri -Headers $Headers -Method Get
+    $r = Invoke-RestMethod -Uri $uri -Headers $Headers -Method Get
+    # Windows PowerShell 5.1 returns a JSON list as ONE object; unpack it so callers get items.
+    # Some endpoints wrap the list as { value: [...], Count: n }.
+    if ($r -and $r.PSObject.Properties['value'] -and $r.PSObject.Properties['Count']) { $r = $r.value }
+    foreach ($item in $r) { $item }
 }
 
 function Get-SafeName([string]$s) {
@@ -62,11 +66,10 @@ function Get-Surname([string]$fullName) {
 }
 
 function Get-Photos([string]$jobUuid) {
-    $resp = Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)
-    $items = if ($resp.value) { $resp.value } else { $resp }
-    @($items) |
-        Where-Object { $_.file_name -match '\.(jpe?g|png|heic)$' } |
-        Sort-Object { [datetime]$_.timestamp }
+    # Attachment fields: attachment_name, file_type (e.g. ".jpg"), timestamp, uuid
+    @(Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)) |
+        Where-Object { $_.active -eq 1 -and $_.file_type -match '^\.(jpe?g|png|heic)$' } |
+        Sort-Object -Property timestamp
 }
 
 # Monday and Friday of the week containing $WeekOf
@@ -80,7 +83,7 @@ if ($Mode -eq 'Probe') {
 
     Write-Host 'PROBE: categories...' -ForegroundColor Cyan
     try {
-        $cats = @((Invoke-SM8 -Path 'category.json').value)
+        $cats = @(Invoke-SM8 -Path 'category.json')
         $cats | ForEach-Object { '  {0}  {1}' -f $_.uuid, $_.name }
     } catch {
         Write-Host ("  category.json failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
@@ -113,7 +116,7 @@ if ($Mode -eq 'Probe') {
     }
 
     Write-Host 'PROBE: photo download...' -ForegroundColor Cyan
-    $test = Join-Path $env:TEMP ('probe_' + $photos[0].file_name)
+    $test = Join-Path $env:TEMP ('probe_' + $photos[0].uuid + $photos[0].file_type)
     try {
         Invoke-WebRequest -Uri "$ApiBase/Attachment/$($photos[0].uuid).file" -Headers $Headers -OutFile $test -UseBasicParsing
         Write-Host "  Download OK: $test" -ForegroundColor Green
@@ -127,7 +130,7 @@ if ($Mode -eq 'Probe') {
 # ---------------- Run mode ----------------
 if (-not (Test-Path $OutRoot)) { throw "Photo bank folder not found: $OutRoot (is OneDrive synced?)" }
 
-$domesticUuid = (@((Invoke-SM8 -Path 'category.json').value) | Where-Object { $_.name -eq $CategoryDomestic } | Select-Object -First 1).uuid
+$domesticUuid = (@(Invoke-SM8 -Path 'category.json') | Where-Object { $_.name -eq $CategoryDomestic } | Select-Object -First 1).uuid
 if (-not $domesticUuid) { throw "Category '$CategoryDomestic' not found in ServiceM8." }
 
 $report = New-Object System.Collections.Generic.List[object]
@@ -155,7 +158,7 @@ foreach ($job in $domestic) {
         elseif ($i -eq $photos.Count - 1) { $tag = '_after' }
         else                              { $tag = '_extra{0:D2}' -f $i }
 
-        $ext  = [IO.Path]::GetExtension($photos[$i].file_name)
+        $ext  = $photos[$i].file_type
         $base = "{0}_{1}_{2}{3}" -f $surname, $dateTag, $jobTag, $tag
         if ($base.Length + $ext.Length -gt $MaxNameLength) {
             $base = "{0}_{1}_{2}{3}" -f $surname, $dateTag, ($jobTag.Split(' ')[0]), $tag
