@@ -84,8 +84,11 @@ if ($Mode -eq 'Probe') {
         Write-Host ("  category.json failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
 
-    Write-Host 'PROBE: looking for a job with photos (first 100 jobs)...' -ForegroundColor Cyan
-    $jobs = @(Invoke-SM8 -Path 'job.json') | Select-Object -First 100
+    Write-Host 'PROBE: looking for a domestic job with photos (10 most recent domestic jobs)...' -ForegroundColor Cyan
+    $jobs = @(Invoke-SM8 -Path 'job.json') |
+        Where-Object { $_.category_uuid -eq '7339fca9-c1c1-4e05-9868-2298372121db' } |
+        Sort-Object { [datetime]$_.edit_date } -Descending |
+        Select-Object -First 10
     $found = $null
     foreach ($j in $jobs) {
         $p = Get-Photos $j.uuid
