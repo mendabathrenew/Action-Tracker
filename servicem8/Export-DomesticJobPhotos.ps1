@@ -36,8 +36,15 @@ $ApiKey = [Environment]::GetEnvironmentVariable('SERVICEM8_API_KEY', 'User')
 if (-not $ApiKey) { $ApiKey = $env:SERVICEM8_API_KEY }
 if (-not $ApiKey) { throw 'SERVICEM8_API_KEY is not set. See the setup notes.' }
 
-# NOTE: the auth scheme is unverified. If ServiceM8 rejects Bearer, change this one line.
-$Headers = @{ Authorization = "Bearer $ApiKey"; Accept = 'application/json' }
+# Auth scheme is unverified. Probe mode tries each scheme below and prints which one works.
+# Set $AuthScheme to the working name once known (Run mode uses it).
+$AuthScheme = 'Basic'
+$AuthSchemes = @{
+    'Basic'   = @{ Authorization = 'Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($ApiKey):")); Accept = 'application/json' }
+    'Bearer'  = @{ Authorization = "Bearer $ApiKey"; Accept = 'application/json' }
+    'ApiKey'  = @{ 'X-API-Key' = $ApiKey; Accept = 'application/json' }
+}
+$Headers = $AuthSchemes[$AuthScheme]
 
 function Invoke-SM8 {
     param([string]$Path, [string]$Filter)
@@ -61,7 +68,28 @@ $monday = $WeekOf.Date.AddDays(-(([int]$WeekOf.DayOfWeek + 6) % 7))
 $friday = $monday.AddDays(4)
 
 if ($Mode -eq 'Probe') {
-    Write-Host 'PROBE: reading jobs completed this week...' -ForegroundColor Cyan
+    Write-Host 'PROBE: testing authentication schemes...' -ForegroundColor Cyan
+    $working = $null
+    foreach ($name in $AuthSchemes.Keys) {
+        $Headers = $AuthSchemes[$name]
+        try {
+            $null = Invoke-SM8 -Path 'job.json'
+            Write-Host ("  {0}: OK" -f $name) -ForegroundColor Green
+            if (-not $working) { $working = $name }
+        } catch {
+            $code = $_.Exception.Response.StatusCode.value__
+            Write-Host ("  {0}: failed ({1})" -f $name, $code) -ForegroundColor Yellow
+        }
+    }
+    if (-not $working) {
+        Write-Host 'No scheme worked. Send this output to support, or check the key type in ServiceM8.' -ForegroundColor Red
+        return
+    }
+    $AuthScheme = $working
+    $Headers = $AuthSchemes[$working]
+    Write-Host ("Using '{0}'. Set `$AuthScheme = '{0}' at the top of the script." -f $working) -ForegroundColor Cyan
+
+    Write-Host 'PROBE: reading jobs...' -ForegroundColor Cyan
     $jobs = Invoke-SM8 -Path 'job.json'
     Write-Host ("Jobs returned: {0}" -f @($jobs).Count)
     if (@($jobs).Count -gt 0) {
