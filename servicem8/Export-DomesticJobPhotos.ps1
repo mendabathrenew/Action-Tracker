@@ -78,14 +78,14 @@ if ($Mode -eq 'Probe') {
 
     Write-Host 'PROBE: categories...' -ForegroundColor Cyan
     try {
-        $cats = @(Invoke-SM8 -Path 'category.json')
+        $cats = @((Invoke-SM8 -Path 'category.json').value)
         $cats | ForEach-Object { '  {0}  {1}' -f $_.uuid, $_.name }
     } catch {
         Write-Host ("  category.json failed: {0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
 
-    Write-Host 'PROBE: looking for a job with photos (first 200 jobs)...' -ForegroundColor Cyan
-    $jobs = @(Invoke-SM8 -Path 'job.json') | Select-Object -First 200
+    Write-Host 'PROBE: looking for a job with photos (first 100 jobs)...' -ForegroundColor Cyan
+    $jobs = @(Invoke-SM8 -Path 'job.json') | Select-Object -First 100
     $found = $null
     foreach ($j in $jobs) {
         $p = Get-Photos $j.uuid
@@ -121,7 +121,7 @@ if ($Mode -eq 'Probe') {
 # ---------------- Run mode ----------------
 if (-not (Test-Path $OutRoot)) { throw "Photo bank folder not found: $OutRoot (is OneDrive synced?)" }
 
-$domesticUuid = (@(Invoke-SM8 -Path 'category.json') | Where-Object { $_.name -eq $CategoryDomestic } | Select-Object -First 1).uuid
+$domesticUuid = (@((Invoke-SM8 -Path 'category.json').value) | Where-Object { $_.name -eq $CategoryDomestic } | Select-Object -First 1).uuid
 if (-not $domesticUuid) { throw "Category '$CategoryDomestic' not found in ServiceM8." }
 
 $report = New-Object System.Collections.Generic.List[object]
