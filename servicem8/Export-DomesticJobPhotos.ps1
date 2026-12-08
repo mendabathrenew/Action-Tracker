@@ -62,7 +62,9 @@ function Get-Surname([string]$fullName) {
 }
 
 function Get-Photos([string]$jobUuid) {
-    @(Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)) |
+    $resp = Invoke-SM8 -Path 'attachment.json' -Filter ("related_object_uuid eq '{0}'" -f $jobUuid)
+    $items = if ($resp.value) { $resp.value } else { $resp }
+    @($items) |
         Where-Object { $_.file_name -match '\.(jpe?g|png|heic)$' } |
         Sort-Object { [datetime]$_.timestamp }
 }
@@ -96,7 +98,7 @@ if ($Mode -eq 'Probe') {
         if ($p.Count -gt 0) { $found = $j; $photos = $p; break }
     }
     if (-not $found) {
-        Write-Host 'No job with photos in the first 200. Tell me and I will widen the search.' -ForegroundColor Yellow
+        Write-Host 'No photos found on the 10 most recent domestic jobs. Send this output and I will widen the search.' -ForegroundColor Yellow
         return
     }
     Write-Host ("Job {0}: {1} photos. Attachment fields:" -f $found.generated_job_id, $photos.Count) -ForegroundColor Cyan
