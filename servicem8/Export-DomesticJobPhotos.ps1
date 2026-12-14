@@ -26,6 +26,11 @@ param(
     [datetime]$WeekOf = (Get-Date)
 )
 
+# Keep a log of every run so a scheduled run can be checked afterwards.
+$LogDir = Join-Path $env:USERPROFILE 'Documents\Scripts\logs'
+New-Item -ItemType Directory -Force $LogDir | Out-Null
+Start-Transcript -Path (Join-Path $LogDir ("{0}_{1:yyyy-MM-dd_HHmm}.log" -f $Mode, (Get-Date))) | Out-Null
+
 # ---------------- Settings ----------------
 $ApiBase          = 'https://api.servicem8.com/api_1.0'
 $AuthScheme       = 'ApiKey'        # confirmed working by probe
@@ -211,3 +216,5 @@ $weekTag = $monday.ToString('yyyy-MM-dd')
 $reportPath = Join-Path $OutRoot ("Report_{0}_domestic.csv" -f $weekTag)
 $report | Export-Csv -Path $reportPath -NoTypeInformation -Encoding UTF8
 Write-Host ("Done. {0} domestic jobs. Report: {1}" -f $report.Count, $reportPath) -ForegroundColor Green
+
+Stop-Transcript | Out-Null
